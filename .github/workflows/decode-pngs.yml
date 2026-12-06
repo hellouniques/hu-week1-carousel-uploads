@@ -1,0 +1,64 @@
+name: decode-pngs
+on:
+  push:
+    paths:
+      - "shards/shard-*.txt"
+      - ".github/workflows/decode-pngs.yml"
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  decode:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Decode shards into PNGs
+        run: |
+          set -euo pipefail
+          python3 << 'PY'
+          import os, base64, glob
+          written = 0
+          paths = sorted(glob.glob("shards/shard-[0-9][0-9].txt"))
+          if len(paths) != 24:
+              raise SystemExit(f"expected 24 shards, found {len(paths)}: {paths}")
+          for path in paths:
+              rel = None
+              buf = []
+              with open(path) as f:
+                  for line in f:
+                      line = line.rstrip("\n")
+                      if line.startswith("FILE "):
+                          rel = line[5:].strip()
+                          buf = []
+                      elif line == "END":
+                          if not rel:
+                              raise SystemExit(f"END without FILE in {path}")
+                          os.makedirs(os.path.dirname(rel) or ".", exist_ok=True)
+                          data = base64.b64decode("".join(buf), validate=True)
+                          if data[:8] != b"\x89PNG\r\n\x1a\n":
+                              raise SystemExit(f"not a PNG: {rel}")
+                          with open(rel, "wb") as outf:
+                              outf.write(data)
+                          written += 1
+                          rel = None
+                          buf = []
+                      else:
+                          buf.append(line)
+              if rel is not None:
+                  raise SystemExit(f"unterminated FILE {rel} in {path}")
+          if written != 91:
+              raise SystemExit(f"expected 91 pngs, wrote {written}")
+          print(f"wrote {written} pngs")
+          PY
+      - name: Commit PNGs
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          find . -path './hu-12*/slide-*.png' -print0 | xargs -0 git add
+          if git diff --cached --quiet; then
+            echo "No PNG changes"
+          else
+            git commit -m "Add decoded Week 1 carousel PNGs for Freedom Kit import"
+            git push
+          fi
